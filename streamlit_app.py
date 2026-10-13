@@ -12,6 +12,7 @@ import allrad
 import hammer
 import layout_tools
 import share_link
+import cad_export
 
 # --- Load config from URL (must run before any widgets) ---
 _url_cfg = None
@@ -761,7 +762,7 @@ with st.expander("🏗️ Truss Planner",
             continue
         delta = round(proj_el - orig_el, 2)
         elev_rows.append({
-            "Ch": ch, "Az (°)": az,
+            "Ch": ch, "Ring": _ri + 1, "Az (°)": az,
             "Orig Elev (°)": orig_el,
             "Proj Elev (°)": round(proj_el, 2),
             "Δ Elev (°)": delta,
@@ -901,6 +902,41 @@ with st.expander("🏗️ Truss Planner",
             uirevision=_t2d_view,
         )
         st.plotly_chart(fig_truss_2d, use_container_width=True)
+
+        # CAD export of the selected 2D view (metres, origin as selected above)
+        _t_lines, _t_spks, _t_colors = [], [], {}
+        for _ri3, (tw3, td3, th3, proj3, ch3) in enumerate(
+                zip(truss_widths, truss_depths, truss_heights,
+                    ring_proj_pts, ring_channels_list)):
+            if not proj3 or not truss_ring_visible[_ri3]:
+                continue
+            _tl, _sl = f"Truss ring {_ri3+1}", f"Speakers ring {_ri3+1}"
+            _t_colors[_tl] = _t_colors[_sl] = ring_colors[_ri3 % len(ring_colors)]
+            W3, D3 = tw3 / 2, td3 / 2
+            if _t2d_view == "Top":
+                _corners = [(-D3, -W3), (-D3, W3), (D3, W3), (D3, -W3)]
+                _t_lines.append((_tl, [cad_export.project("Top", x - _t_ox, y - _t_oy, th3)
+                                       for x, y in _corners], True))
+            elif _t2d_view == "Front":
+                _t_lines.append((_tl, [(-(W3 - _t_oy), th3), (-(-W3 - _t_oy), th3)], False))
+            else:
+                _t_lines.append((_tl, [(-D3 - _t_ox, th3), (D3 - _t_ox, th3)], False))
+            for (px3, py3, pz3), c3 in zip(proj3, ch3):
+                _t_spks.append((_sl, cad_export.project(_t2d_view, px3 - _t_ox, py3 - _t_oy, pz3), c3))
+        _t_dxf = cad_export.build_dxf(
+            _t_lines, _t_spks,
+            cad_export.project(_t2d_view, -_t_ox, -_t_oy, listener_height), _t_colors)
+        _tdl1, _tdl2 = st.columns(2)
+        _tdl1.download_button(
+            f"⬇️ DXF ({_t2d_view} view)", _t_dxf,
+            file_name=f"truss_{_t2d_view.lower()}.dxf", mime="application/dxf",
+            use_container_width=True, key="truss_dxf",
+            help="2D drawing in metres at 1:1 for overlaying onto a CAD plan. "
+                 "Drawing origin = selected Coordinate Origin.")
+        _tdl2.download_button(
+            "⬇️ CSV (positions)", elev_df.to_csv(index=False).encode("utf-8"),
+            file_name="truss_positions.csv", mime="text/csv",
+            use_container_width=True, key="truss_csv")
     st.markdown("**Elevation Changes (Sphere → Truss)**")
     st.dataframe(
         elev_df.style.apply(highlight_large_delta, axis=1),
@@ -1023,6 +1059,7 @@ with st.expander("🏠 Wall Mount Planner",
     import pandas as pd
     wall_df = pd.DataFrame([{
         "Ch":                     d["channel"],
+        "Ring":                   d["ring_index"] + 1,
         "Surface":                d["surface_name"],
         "x (m)":                  round(d["x"] - _w_ox, 3),
         "y (m)":                  round(d["y"] - _w_oy, 3),
@@ -1231,6 +1268,44 @@ with st.expander("🏠 Wall Mount Planner",
             uirevision=_w2d_view,
         )
         st.plotly_chart(fig_wall_2d, use_container_width=True)
+
+        # CAD export of the selected 2D view (metres, origin as selected above)
+        _hl, _hw, _H = half_rl, half_rw, room_height
+        _w_segs = {
+            "Top":   {'y+': [(-_hl, _hw, 0), (_hl, _hw, 0)], 'y-': [(-_hl, -_hw, 0), (_hl, -_hw, 0)],
+                      'x+': [(_hl, -_hw, 0), (_hl, _hw, 0)], 'x-': [(-_hl, -_hw, 0), (-_hl, _hw, 0)]},
+            "Front": {'y+': [(0, _hw, 0), (0, _hw, _H)], 'y-': [(0, -_hw, 0), (0, -_hw, _H)],
+                      'z+': [(0, -_hw, _H), (0, _hw, _H)], 'z-': [(0, -_hw, 0), (0, _hw, 0)]},
+            "Side":  {'x+': [(_hl, 0, 0), (_hl, 0, _H)], 'x-': [(-_hl, 0, 0), (-_hl, 0, _H)],
+                      'z+': [(-_hl, 0, _H), (_hl, 0, _H)], 'z-': [(-_hl, 0, 0), (_hl, 0, 0)]},
+        }[_w2d_view]
+        _w_lines, _w_colors = [], {}
+        for _skey, _seg in _w_segs.items():
+            _w_colors[SURFACE_NAMES[_skey]] = SURFACE_COLORS[_skey]
+            _w_lines.append((SURFACE_NAMES[_skey], [
+                cad_export.project(_w2d_view, x - _w_ox, y - _w_oy, z) for x, y, z in _seg], False))
+        _w_spks = []
+        for d in wall_data:
+            if not wall_ring_visible[d["ring_index"]]:
+                continue
+            _sl = f"Speakers {d['surface_name']}"
+            _w_colors[_sl] = d["color"]
+            _w_spks.append((_sl, cad_export.project(
+                _w2d_view, d["x"] - _w_ox, d["y"] - _w_oy, d["h_above_floor"]), d["channel"]))
+        _w_dxf = cad_export.build_dxf(
+            _w_lines, _w_spks,
+            cad_export.project(_w2d_view, -_w_ox, -_w_oy, listener_height), _w_colors)
+        _wdl1, _wdl2 = st.columns(2)
+        _wdl1.download_button(
+            f"⬇️ DXF ({_w2d_view} view)", _w_dxf,
+            file_name=f"wall_mount_{_w2d_view.lower()}.dxf", mime="application/dxf",
+            use_container_width=True, key="wall_dxf",
+            help="2D drawing in metres at 1:1 for overlaying onto a CAD plan. "
+                 "Drawing origin = selected Coordinate Origin.")
+        _wdl2.download_button(
+            "⬇️ CSV (positions)", wall_df.to_csv(index=False).encode("utf-8"),
+            file_name="wall_mount_positions.csv", mime="text/csv",
+            use_container_width=True, key="wall_csv")
     st.markdown("**Mount Positions**")
     st.dataframe(wall_df, use_container_width=True, hide_index=True)
 

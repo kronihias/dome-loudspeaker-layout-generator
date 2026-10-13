@@ -19,6 +19,7 @@ A Streamlit app to design and visualise loudspeaker layouts for ambisonic dome s
 - **Import an existing layout** — `iem_json_to_link.py` turns an IEM AllRADecoder JSON into a share link (see below)
 - **🏗️ Truss Planner** — configure a per-ring rectangular truss (width, depth, height); speakers are projected outward onto the truss while preserving azimuth; view 3D projection and an elevation-change table with heights above floor
 - **🏠 Wall Mount Planner** — provide room dimensions (width, length, height) and project speakers onto the nearest wall, ceiling, or floor surface; 3D room visualisation with mount positions and a table of mounting coordinates per channel
+- **📐 CAD export** — download the selected 2D view (top, front or side) of either planner as a DXF in metres at 1:1, ready to overlay onto a CAD plan (drawing origin = the selected coordinate origin; one layer per ring / surface), plus the positions as CSV
 
 ## How to run it on your own machine
 

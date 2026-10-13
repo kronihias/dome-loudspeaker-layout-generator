@@ -2,3 +2,4 @@ streamlit
 plotly
 numpy
 requests
+ezdxf
