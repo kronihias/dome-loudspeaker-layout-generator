@@ -137,6 +137,9 @@ azimuth_offsets = []
 r = dome_radius
 stagger_offset = 0 if Ring_below_horizon else 1
 cfg_key = f"N{N_points}_R{N_rings}_VoG{int(Voice_of_God)}_RBH{int(Ring_below_horizon)}_r{dome_radius}"
+# Ring structure only (no speaker count / radius): planner settings keyed on this
+# survive changes to the target speaker count and dome radius.
+ring_struct_key = f"R{N_rings}_VoG{int(Voice_of_God)}_RBH{int(Ring_below_horizon)}"
 
 # Apply an optimized layout requested on the previous run. This must happen
 # before the ring widgets below are instantiated (Streamlit forbids writing a
@@ -544,6 +547,10 @@ with st.expander("🏗️ Truss Planner",
     truss_depths = []
     truss_heights = []
     truss_ring_visible = []
+    # Manually edited truss dimensions per ring index: {i: {"tw"|"td"|"th": value}}.
+    # Truss widgets are re-created whenever their defaults change (speaker count,
+    # radius, ring elevation), so manual edits are carried over from here.
+    _truss_overrides = st.session_state.setdefault(f"_truss_overrides_{ring_struct_key}", {})
 
     for _row_start in range(0, len(theta_vals), 5):
         _row_count = min(5, len(theta_vals) - _row_start)
@@ -558,17 +565,25 @@ with st.expander("🏗️ Truss Planner",
                     # Rings below the horizon can project below the floor; clamp the
                     # default height to floor level so it satisfies min_value=0.0.
                     default_h = max(0.0, round(float(np.cos(theta) * r) + listener_height, 4))
-                    tw = st.number_input("Width (m)", min_value=0.0, max_value=float(r * 20),
-                        value=default_w, step=float(r * 0.1), key=f"tw_{i}_{cfg_key}")
-                    td = st.number_input("Depth (m)", min_value=0.0, max_value=float(r * 20),
-                        value=default_w, step=float(r * 0.1), key=f"td_{i}_{cfg_key}")
-                    th = st.number_input("Height (m, above floor)", min_value=0.0, max_value=float(r * 4 + listener_height),
-                        value=default_h, step=float(r * 0.05), key=f"th_{i}_{cfg_key}")
+                    _ovr = _truss_overrides.setdefault(i, {})
+                    _tw_max = float(r * 20)
+                    _th_max = float(r * 4 + listener_height)
+                    tw = st.number_input("Width (m)", min_value=0.0, max_value=_tw_max,
+                        value=min(_ovr.get("tw", default_w), _tw_max), step=float(r * 0.1), key=f"tw_{i}_{cfg_key}")
+                    td = st.number_input("Depth (m)", min_value=0.0, max_value=_tw_max,
+                        value=min(_ovr.get("td", default_w), _tw_max), step=float(r * 0.1), key=f"td_{i}_{cfg_key}")
+                    th = st.number_input("Height (m, above floor)", min_value=0.0, max_value=_th_max,
+                        value=min(_ovr.get("th", default_h), _th_max), step=float(r * 0.05), key=f"th_{i}_{cfg_key}")
+                    for _fk, _fv, _fd in (("tw", tw, default_w), ("td", td, default_w), ("th", th, default_h)):
+                        if abs(_fv - _fd) > 1e-6:
+                            _ovr[_fk] = float(_fv)
+                        else:
+                            _ovr.pop(_fk, None)
                     truss_widths.append(tw)
                     truss_depths.append(td)
                     truss_heights.append(th)
                     truss_ring_visible.append(st.checkbox(
-                        "Show", value=True, key=f"truss_show_{i}_{cfg_key}"
+                        "Show", value=True, key=f"truss_show_{i}_{ring_struct_key}"
                     ))
 
     # Compute projected positions per ring
@@ -651,7 +666,7 @@ with st.expander("🏗️ Truss Planner",
     _vis_truss_d = [td for td, vis in zip(truss_depths, truss_ring_visible) if vis]
     _t_max_W2 = max((_w / 2 for _w in _vis_truss_w), default=0.0)
     _t_max_D2 = max((_d / 2 for _d in _vis_truss_d), default=0.0)
-    _t_origin = st.selectbox("Coordinate Origin", _ORIGIN_OPTS, key=f"truss_origin_{cfg_key}")
+    _t_origin = st.selectbox("Coordinate Origin", _ORIGIN_OPTS, key="truss_origin")
     _t_ox, _t_oy = {
         "Center":      (0.0,       0.0),
         "Front Left":  (_t_max_D2,  _t_max_W2),
@@ -777,7 +792,7 @@ with st.expander("🏗️ Truss Planner",
         st.plotly_chart(fig_truss, use_container_width=True)
     with col_2d_truss:
         _t2d_view = st.selectbox("2D View", ["Front", "Side", "Top"], index=2,
-                                 key=f"truss_2d_view_{cfg_key}")
+                                 key="truss_2d_view")
         fig_truss_2d = go.Figure()
         _grid = dict(showgrid=True, gridcolor='rgba(128,128,128,0.25)', gridwidth=1, dtick=1)
         _tfont = dict(color='#111111', size=13, family='Arial Black')
@@ -913,7 +928,7 @@ with st.expander("🏠 Wall Mount Planner",
         _wvcols = st.columns(min(len(_wall_vis_rings), 5))
         for _wci, (i, _) in enumerate(_wall_vis_rings):
             wall_ring_visible[i] = _wvcols[_wci % 5].checkbox(
-                f"Ring {i+1}", value=True, key=f"wall_show_{i}_{cfg_key}"
+                f"Ring {i+1}", value=True, key=f"wall_show_{i}_{ring_struct_key}"
             )
 
     # Adjusted frame: dome center (listening position) at origin, z up
@@ -922,7 +937,7 @@ with st.expander("🏠 Wall Mount Planner",
     z_ceil   = room_height - listener_height
     z_floor  = -listener_height
 
-    _w_origin = st.selectbox("Coordinate Origin", _ORIGIN_OPTS, key=f"wall_origin_{cfg_key}")
+    _w_origin = st.selectbox("Coordinate Origin", _ORIGIN_OPTS, key="wall_origin")
     _w_ox, _w_oy = {
         "Center":      (0.0,      0.0),
         "Front Left":  (half_rl,  half_rw),
@@ -1126,7 +1141,7 @@ with st.expander("🏠 Wall Mount Planner",
         st.plotly_chart(fig_wall, use_container_width=True)
     with col_2d_wall:
         _w2d_view = st.selectbox("2D View", ["Front", "Side", "Top"], index=2,
-                                 key=f"wall_2d_view_{cfg_key}")
+                                 key="wall_2d_view")
         fig_wall_2d = go.Figure()
         _wgrid = dict(showgrid=True, gridcolor='rgba(128,128,128,0.25)', gridwidth=1, dtick=1)
 
