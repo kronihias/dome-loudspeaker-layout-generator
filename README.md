@@ -2,7 +2,8 @@
 
 A Streamlit app to design and visualise loudspeaker layouts for ambisonic dome systems, with export support for the IEM AllRADecoder plugin.
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://dome-loudspeaker-layout-generator.streamlit.app/)
+**Use it online: [matthiaskronlachner.com/dome-layout](https://www.matthiaskronlachner.com/dome-layout/)** — runs entirely in your browser.
+Fallback: [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://dome-loudspeaker-layout-generator.streamlit.app/)
 
 ## Features
 
@@ -34,6 +35,28 @@ A Streamlit app to design and visualise loudspeaker layouts for ambisonic dome s
    ```
    streamlit run streamlit_app.py
    ```
+
+## Static browser build (WebAssembly, no Python server)
+
+The same app also runs entirely in the visitor's browser via
+[stlite](https://github.com/whitphx/stlite) (Streamlit on Pyodide/WebAssembly),
+so it can be hosted on any plain static web server (Apache, nginx, GitHub Pages,
+S3, …).
+
+```
+./build_web.sh                          # assembles dist/
+python3 -m http.server -d dist 8000     # local preview at http://localhost:8000
+```
+
+Upload the contents of `dist/` (`index.html` plus a content-hashed `app-*.zip`
+holding the Python sources and data) to the web server; rebuild after every
+code change. Packing the sources into a zip means the server never has to serve
+`.py` files, which some hosts execute or block. The page must be served over HTTP(S) — opening it via `file://`
+does not work. The stlite and Pyodide runtimes are loaded from the jsDelivr CDN.
+
+Differences from the server version: the first load takes a few seconds while
+the runtime boots, and the TinyURL button is not shown (a static site cannot
+keep the API token secret). Share links work as usual.
 
 ## Import an existing IEM AllRADecoder layout
 

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>Dome Loudspeaker Layout Generator</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌐</text></svg>" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.12.0/build/stlite.css" />
+    <style>
+      /* Shown until the Python runtime has booted; stlite replaces #root's content. */
+      .boot { font-family: system-ui, sans-serif; color: #555; text-align: center; margin-top: 30vh; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <p class="boot">Loading the Python runtime in your browser (WebAssembly)&hellip;<br />
+        Everything runs locally on your device &mdash; the first visit takes a little longer.</p>
+    </div>
+    <script type="module">
+      import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.12.0/build/stlite.js";
+
+      // build_web.sh packs the app's Python sources and data into a zip next to
+      // this page and fills in its name, so the browser build runs exactly the
+      // same code as the Streamlit server.
+      mount(
+        {
+          entrypoint: "streamlit_app.py",
+          requirements: ["numpy", "pandas", "plotly", "Pillow", "requests", "ezdxf"],
+          archives: [{ url: new URL("__APP_ARCHIVE__", location.href).href, format: "zip" }],
+          // "viewer" hides the developer-only toolbar entries such as "Deploy".
+          streamlitConfig: { "client.toolbarMode": "viewer" },
+        },
+        document.getElementById("root"),
+      );
+    </script>
+  </body>
+</html>
