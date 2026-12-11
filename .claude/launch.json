@@ -4,8 +4,27 @@
     {
       "name": "dome-app",
       "runtimeExecutable": "streamlit",
-      "runtimeArgs": ["run", "streamlit_app.py", "--server.port", "8533", "--server.headless", "true"],
+      "runtimeArgs": [
+        "run",
+        "streamlit_app.py",
+        "--server.port",
+        "8533",
+        "--server.headless",
+        "true"
+      ],
       "port": 8533
+    },
+    {
+      "name": "dome-web",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8534",
+        "--directory",
+        "dist"
+      ],
+      "port": 8534
     }
   ]
 }

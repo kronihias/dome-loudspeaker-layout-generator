@@ -13,6 +13,7 @@ import hammer
 import layout_tools
 import share_link
 import cad_export
+import room3d
 
 # --- Load config from URL (must run before any widgets) ---
 _url_cfg = None
@@ -65,6 +66,15 @@ if _url_cfg is not None:
         # One-shot flags: consumed by the expanded= parameter on first render.
         st.session_state["_truss_exp_init"] = bool(_url_cfg.get("truss_exp", False))
         st.session_state["_wall_exp_init"]  = bool(_url_cfg.get("wall_exp",  False))
+        # Room and 3D view; absent in links created before they were stored.
+        _room = _url_cfg.get("room", [10.0, 10.0, 5.0])
+        st.session_state["w_room_w"], st.session_state["w_room_l"], st.session_state["w_room_h"] = (
+            float(_v) for _v in _room)
+        _preset = str(_url_cfg.get("room_preset", "Custom"))
+        st.session_state["w_room_preset"] = _preset if _preset in room3d.PRESETS else "Custom"
+        st.session_state["w_view3d"] = bool(_url_cfg.get("v3d", 0))
+        st.session_state["w_view3d_mode"] = (
+            "Wall mount planner" if _url_cfg.get("v3d_mode") == "wall" else "Truss planner")
 
 # --- Parameter controls at the top ---
 st.title("🌐 Ambisonic Dome Loudspeaker Layout Generator")
@@ -1036,11 +1046,11 @@ with st.expander("🏠 Wall Mount Planner",
 
     col_rw, col_rl, col_rh = st.columns(3)
     with col_rw:
-        room_width = st.number_input("Room Width (m)", min_value=0.1, max_value=500.0, value=10.0, step=0.5)
+        room_width = st.number_input("Room Width (m)", min_value=0.1, max_value=500.0, value=10.0, step=0.5, key="w_room_w")
     with col_rl:
-        room_length = st.number_input("Room Length (m)", min_value=0.1, max_value=500.0, value=10.0, step=0.5)
+        room_length = st.number_input("Room Length (m)", min_value=0.1, max_value=500.0, value=10.0, step=0.5, key="w_room_l")
     with col_rh:
-        room_height = st.number_input("Room Height (m)", min_value=0.1, max_value=100.0, value=5.0, step=0.5)
+        room_height = st.number_input("Room Height (m)", min_value=0.1, max_value=100.0, value=5.0, step=0.5, key="w_room_h")
 
     _wall_vis_rings = [(i, c) for i, c in enumerate(ring_point_counts) if c > 0]
     wall_ring_visible = [True] * len(theta_vals)
@@ -1395,6 +1405,78 @@ with st.expander("🏠 Wall Mount Planner",
     st.dataframe(wall_df, use_container_width=True, hide_index=True)
 
 
+# --- 3D room view ---
+st.markdown("---")
+st.subheader("🎬 3D Room View")
+st.markdown(
+    "See the loudspeakers in a furnished room: cabinets aimed at the listener, trusses with "
+    "hangers, cables and floor stands, or the wall mount positions. The room is centred on the "
+    "listening position; its size is shared with the Wall Mount Planner and can be changed in "
+    "either place."
+)
+
+
+def _apply_room_preset():
+    _pw, _pl, _ph, _ = room3d.PRESETS[st.session_state["w_room_preset"]]
+    if _pw is not None:
+        st.session_state["w_room_w"] = _pw
+        st.session_state["w_room_l"] = _pl
+        st.session_state["w_room_h"] = _ph
+
+
+def _copy_room_size(_src):
+    st.session_state[_src] = st.session_state[f"v3_{_src}"]
+
+
+_v3c1, _v3c2, _v3c3 = st.columns(3)
+with _v3c1:
+    _room_preset = st.selectbox("Room preset", list(room3d.PRESETS), key="w_room_preset",
+                                on_change=_apply_room_preset,
+                                help="Sets room width, length and height and the furnishing of the 3D view. "
+                                     "Custom keeps your own dimensions in a plain room.")
+with _v3c2:
+    _view3d_mode = st.selectbox("Speaker mounting", ["Truss planner", "Wall mount planner"],
+                                key="w_view3d_mode")
+with _v3c3:
+    st.markdown("&nbsp;")
+    _show_view3d = st.toggle("Show 3D room view", key="w_view3d")
+
+# Room size, mirroring the Wall Mount Planner's inputs: these always show the
+# planner's values, and an edit here is written back to the planner's widgets.
+_v3r1, _v3r2, _v3r3 = st.columns(3)
+for _col, _lbl, _src, _val, _max in (
+        (_v3r1, "Room Width (m)", "w_room_w", room_width, 500.0),
+        (_v3r2, "Room Length (m)", "w_room_l", room_length, 500.0),
+        (_v3r3, "Room Height (m)", "w_room_h", room_height, 100.0)):
+    st.session_state[f"v3_{_src}"] = _val
+    _col.number_input(_lbl, min_value=0.1, max_value=_max, step=0.5, key=f"v3_{_src}",
+                      on_change=_copy_room_size, args=(_src,))
+
+if _show_view3d:
+    if _view3d_mode == "Truss planner":
+        _v3_spk, _v3_truss = room3d.truss_scene([
+            {"ring": _i + 1, "color": ring_colors[_i % len(ring_colors)],
+             "w": float(truss_widths[_i]), "d": float(truss_depths[_i]), "h": float(truss_heights[_i]),
+             "cables": bool(truss_cables[_i]),
+             "speakers": [(int(_c), _p[0], _p[1], _p[2])
+                          for _p, _c in zip(ring_proj_pts[_i], ring_channels_list[_i])]}
+            for _i in range(len(theta_vals)) if truss_ring_visible[_i]])
+    else:
+        _v3_truss = []
+        _v3_spk = room3d.wall_scene(
+            [d for d in wall_data if wall_ring_visible[d["ring_index"]]], ring_colors)
+    st.components.v1.html(
+        room3d.render(room_width, room_length, room_height, _room_preset,
+                      listener_height, dome_radius, _v3_spk, _v3_truss),
+        height=620)
+    st.caption(
+        ("Speakers up to 2.2 m stand on floor stands, higher ones hang from their truss "
+         "(drawn just above the speakers); rings set to *Hang on cables* show the cables. "
+         if _view3d_mode == "Truss planner" else
+         "Speakers sit on brackets at their wall mount positions, standing off the surface. ")
+        + "Loudspeakers are generic 22 × 39 × 37 cm cabinets. Needs internet access to load three.js.")
+
+
 # --- Decoder calculation & energy distribution ---
 st.markdown("---")
 st.subheader("🎚️ Decoder & Energy Distribution")
@@ -1598,6 +1680,10 @@ if st.button("🔗 Generate Share Link"):
         "spk_offsets": _spk_offsets,
         "truss_exp":   int(st.session_state.get("truss_expander", False)),
         "wall_exp":    int(st.session_state.get("wall_expander",  False)),
+        "room":        [float(room_width), float(room_length), float(room_height)],
+        "room_preset": _room_preset,
+        "v3d":         int(_show_view3d),
+        "v3d_mode":    "wall" if _view3d_mode == "Wall mount planner" else "truss",
     }
     st.query_params["cfg"] = share_link.encode_cfg(_cfg)
     st.success("URL updated — copy it from your browser's address bar or from the box below.")

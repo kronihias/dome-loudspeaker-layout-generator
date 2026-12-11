@@ -14,7 +14,8 @@ mkdir -p dist
 python3 - <<'EOF'
 import hashlib, io, pathlib, zipfile
 files = ["streamlit_app.py", "allrad.py", "hammer.py", "layout_tools.py",
-         "share_link.py", "cad_export.py", "tdesign5200.npy"]
+         "share_link.py", "cad_export.py", "room3d.py", "room3d.html",
+         "tdesign5200.npy"]
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
     for name in files:

@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --line:#30353d; --txt:#e6e8eb; --dim:#98a0ab; --acc:#f2b84b; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#15171a; color:var(--txt); overflow:hidden;
+              font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  #view { position:absolute; inset:0; }
+  #view canvas { display:block; }
+  button { background:rgba(30,33,38,.88); color:var(--txt); border:1px solid var(--line); border-radius:4px;
+           padding:4px 9px; font:inherit; cursor:pointer; pointer-events:auto; }
+  button:hover { background:#353b45; }
+  button.on { background:var(--acc); color:#1b1b1b; border-color:var(--acc); }
+  #bar { position:absolute; top:10px; left:10px; right:10px; display:flex; gap:6px; flex-wrap:wrap; pointer-events:none; }
+  #bar .sep { width:8px; }
+  #hint { position:absolute; bottom:10px; left:10px; background:rgba(30,33,38,.88); border:1px solid var(--line);
+          border-radius:4px; padding:5px 9px; color:var(--dim); pointer-events:none; }
+  #tip { position:absolute; display:none; background:rgba(15,16,18,.94); border:1px solid var(--line); border-radius:4px;
+         padding:6px 9px; pointer-events:none; white-space:pre; font-variant-numeric:tabular-nums; z-index:5; }
+  #err { position:absolute; inset:0; display:none; align-items:center; justify-content:center; color:var(--dim); padding:20px; text-align:center; }
+  .lbl { font:600 11px/1 -apple-system,Helvetica,Arial,sans-serif; color:#111; padding:2px 4px; border-radius:8px; transform:translateY(-22px); }
+  .dimlbl { font:600 11px/1 -apple-system,Helvetica,Arial,sans-serif; color:#fff; background:rgba(20,20,20,.75); padding:3px 5px; border-radius:3px; white-space:nowrap; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="view">
+  <div id="bar">
+    <button data-view="3d">3D</button><button data-view="top">Top</button><button data-view="front">Front</button>
+    <button data-view="side">Side</button><button data-view="listener">Listener</button>
+    <button id="walk">Walk</button><button id="measure">Measure</button><button id="png">PNG</button>
+    <span class="sep"></span><span id="toggles" style="display:contents"></span>
+  </div>
+  <div id="hint"></div>
+  <div id="tip"></div>
+  <div id="err">The 3D view needs internet access to load three.js from the jsDelivr CDN.</div>
+</div>
+<script>window.addEventListener('error', () => { if (!window.__dome3d) document.getElementById('err').style.display = 'flex'; }, true);</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+// Scene description from the Streamlit app. Room coordinates (metres): x = front,
+// y = left, z = up from the floor, origin on the floor below the listener, who
+// sits at the centre of the room.
+const D = __SCENE__;
+// three.js world: +X right, +Y up, −Z front.
+const P = (x, y, z) => new THREE.Vector3(-y, z, -x);
+const RW = D.room.w, RL = D.room.l, RH = D.room.h, W2 = RW / 2, L2 = RL / 2;
+const SPK = { w: 0.22, h: 0.39, d: 0.37 };   // generic two-way monitor
+const TRUSS = 0.29;                           // truss cross-section
+
+const TOGGLES = { labels: ['Numbers', true], decor: ['Furnishing', true], ceiling: ['Ceiling', true],
+  rays: ['Lines', false], sphere: ['Sphere', false], dims: ['Dimensions', false] };
+const STORE = 'dome3d-v1';
+const S = { show: {} };
+for (const k in TOGGLES) S.show[k] = TOGGLES[k][1];
+let saved = null;
+try { saved = JSON.parse(sessionStorage.getItem(STORE) || 'null'); if (saved && saved.show) Object.assign(S.show, saved.show); } catch (e) {}
+const save = () => { try { sessionStorage.setItem(STORE, JSON.stringify({ show: S.show, room: [RW, RL, RH],
+  cam: walking ? (saved && saved.cam) : { p: camera.position.toArray(), t: controls.target.toArray() } })); } catch (e) {} };
+
+const $ = id => document.getElementById(id);
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+view.prepend(renderer.domElement);
+const labelRenderer = new CSS2DRenderer();
+Object.assign(labelRenderer.domElement.style, { position: 'absolute', top: 0, left: 0, pointerEvents: 'none' });
+view.appendChild(labelRenderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x15171a);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 600);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.12; controls.maxPolarAngle = Math.PI * 0.98;
+controls.addEventListener('end', () => save());
+
+const STYLE = {
+  plain:     { wall: 0xcdc8be, floor: 0x8d8f92, ceil: 0xbfbab0, light: 1.5 },
+  studio:    { wall: 0xd8d4cb, floor: 0x4a4d52, ceil: 0xc9c5bc, light: 1.5 },
+  rehearsal: { wall: 0xe4e0d6, floor: 0xb58a50, ceil: 0xd0ccc3, light: 1.6 },
+  blackbox:  { wall: 0x3d3e44, floor: 0x2c2d31, ceil: 0x303136, light: 2.0 },
+  concert:   { wall: 0xcbb797, floor: 0xa87c48, ceil: 0xd6cfc0, light: 1.5 },
+}[D.room.style] || {};
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a4640, STYLE.light));
+scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+const sun = new THREE.DirectionalLight(0xfff2dd, 1.2); sun.position.set(-3, 12, -2); scene.add(sun);
+const fill = new THREE.DirectionalLight(0xdde8ff, 0.6); fill.position.set(8, 6, 12); scene.add(fill);
+
+const M = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0, ...o });
+const MAT = {
+  wall: M(STYLE.wall), floor: M(STYLE.floor), ceil: M(STYLE.ceil),
+  wood: M(0xb98b55), woodDark: M(0x6d3f24, { roughness: 0.5 }), fabric: M(0x6f7a86), seat: M(0x8a2f2f),
+  door: M(0x7a3b2a), glass: M(0x9fc4d8, { roughness: 0.2, metalness: 0.3 }), white: M(0xf2f1ec),
+  spk: M(0x24262a, { roughness: 0.6 }), cone: M(0x0c0c0d, { roughness: 0.4 }),
+  metal: M(0x2c2e31, { roughness: 0.5, metalness: 0.6 }), person: M(0x9aa3ad), stage: M(0x3b3d42),
+};
+const box = (w, h, d, mat, x, y, z, parent) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); parent && parent.add(m); return m; };
+const rod = (parent, x, y0, y1, z, r = 0.012, mat = MAT.metal) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, Math.abs(y1 - y0), 8), mat); m.position.set(x, (y0 + y1) / 2, z); parent.add(m); return m; };
+// Single-sided panel, visible only from inside the room, so outside views see through the near walls.
+function plane(w, h, mat, x, y, z, rx, ry, parent) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); m.position.set(x, y, z); m.rotation.set(rx, ry, 0, 'YXZ'); parent.add(m); return m;
+}
+
+const room = new THREE.Group(), ceilG = new THREE.Group(), decor = new THREE.Group(), dimG = new THREE.Group(), arr = new THREE.Group();
+scene.add(room, ceilG, decor, dimG, arr);
+
+// ───────────────────────── Room shell ─────────────────────────
+function buildRoom() {
+  plane(RW, RL, MAT.floor, 0, 0, 0, -Math.PI / 2, 0, room);
+  plane(RW, RH, MAT.wall, 0, RH / 2, -L2, 0, 0, room);              // front
+  plane(RW, RH, MAT.wall, 0, RH / 2, L2, 0, Math.PI, room);         // back
+  plane(RL, RH, MAT.wall, -W2, RH / 2, 0, 0, Math.PI / 2, room);    // left
+  plane(RL, RH, MAT.wall, W2, RH / 2, 0, 0, -Math.PI / 2, room);    // right
+  plane(RW, RL, MAT.ceil, 0, RH, 0, Math.PI / 2, 0, ceilG);
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(RW, RH, RL)),
+    new THREE.LineBasicMaterial({ color: 0x8a8f98, transparent: true, opacity: 0.5 }));
+  edges.position.y = RH / 2; room.add(edges);
+}
+
+function person(x, z, ry = 0) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 1.45, 14), MAT.person); body.position.y = 0.725; g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), MAT.person); head.position.y = 1.6; g.add(head);
+  g.position.set(x, 0, z); g.rotation.y = ry; decor.add(g);
+}
+function door(x) {   // on the back wall
+  if (RH < 2.2) return;
+  box(0.95, 2.05, 0.06, MAT.door, x, 1.025, L2 - 0.03, decor);
+  box(0.03, 0.12, 0.05, MAT.metal, x - 0.36, 1.05, L2 - 0.08, decor);
+}
+function chair(x, z, ry = 0) {
+  const g = new THREE.Group();
+  box(0.45, 0.05, 0.45, MAT.fabric, 0, 0.45, 0, g); box(0.45, 0.45, 0.05, MAT.fabric, 0, 0.7, 0.2, g);
+  for (const [a, b] of [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]]) rod(g, a, 0, 0.45, b, 0.012);
+  g.position.set(x, 0, z); g.rotation.y = ry; decor.add(g);
+}
+
+// ───────────────────────── Furnishing per preset ─────────────────────────
+function buildDecor() {
+  const style = D.room.style, doorX = Math.max(-W2 + 0.9, W2 - 1.5);
+  if (style === 'plain') { person(Math.min(W2 - 0.6, 1.2), Math.min(L2 - 0.6, 1.5), 0.4); return; }
+  door(doorX);
+  if (style === 'studio') {
+    // mixing desk in front of the listener, absorbers on the side walls, sofa at the back
+    const dz = -Math.min(1.0, L2 - 0.7), dw = Math.min(2.0, RW - 1.2);
+    box(dw, 0.05, 0.85, MAT.woodDark, 0, 0.75, dz, decor);
+    box(0.05, 0.75, 0.8, MAT.woodDark, -dw / 2 + 0.05, 0.375, dz, decor); box(0.05, 0.75, 0.8, MAT.woodDark, dw / 2 - 0.05, 0.375, dz, decor);
+    box(1.1, 0.03, 0.4, MAT.metal, 0, 0.8, dz + 0.1, decor);
+    const n = Math.max(1, Math.floor(RL / 2.2)), py = Math.min(1.5, RH / 2);
+    for (let k = 0; k < n; k++) { const z = -L2 + (k + 0.5) * RL / n;
+      box(0.08, 1.2, 1.2, MAT.fabric, -W2 + 0.04, py, z, decor); box(0.08, 1.2, 1.2, MAT.fabric, W2 - 0.04, py, z, decor); }
+    const sw = Math.min(1.8, RW - 2.4);
+    if (sw > 0.8) { box(sw, 0.42, 0.8, MAT.fabric, -0.4, 0.21, L2 - 0.45, decor); box(sw, 0.5, 0.18, MAT.fabric, -0.4, 0.6, L2 - 0.12, decor); }
+    person(Math.min(W2 - 0.5, 1.3), Math.min(L2 - 0.6, 1.2), -0.5);
+  } else if (style === 'rehearsal') {
+    // windows on the right wall, chairs along the left wall
+    const n = Math.max(1, Math.floor(RL / 3)), wy = Math.min(1.75, RH - 0.9);
+    for (let k = 0; k < n; k++) { const z = -L2 + (k + 0.5) * RL / n;
+      box(0.05, 1.4, 1.6, MAT.white, W2 - 0.025, wy, z, decor); box(0.06, 1.25, 1.45, MAT.glass, W2 - 0.03, wy, z, decor); }
+    for (let z = -L2 + 1; z < L2 - 1; z += 0.6) chair(-W2 + 0.35, z, -Math.PI / 2);
+    person(-W2 + 1.4, -L2 + 1.2, 2.2); person(Math.min(W2 - 0.6, 2), Math.min(L2 - 0.8, 2.5), -0.3);
+  } else if (style === 'blackbox') {
+    // low stage at the front, lighting pipes under the ceiling
+    const sd = RL * 0.2, sw = RW * 0.65;
+    box(sw, 0.4, sd, MAT.stage, 0, 0.2, -L2 + sd / 2 + 0.3, decor);
+    for (let z = -L2 + 1.5; z < L2 - 1; z += 2.5) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, RW - 0.4, 8), MAT.metal); p.rotation.z = Math.PI / 2; p.position.set(0, RH - 0.5, z); decor.add(p);
+      rod(decor, -W2 / 2, RH - 0.5, RH, z, 0.008); rod(decor, W2 / 2, RH - 0.5, RH, z, 0.008); }
+    person(-sw / 4, -L2 + sd / 2 + 0.3, 0); decor.children[decor.children.length - 1].position.y = 0.4;
+    person(Math.min(W2 - 0.7, 2.5), Math.min(L2 - 0.8, 3), -0.4);
+  } else if (style === 'concert') {
+    // stage across the front, seating rows with a centre aisle behind it
+    const sd = RL * 0.22, edge = -L2 + sd, sw = RW - 1, aisle = 1.2, rl = (RW - 3 - aisle) / 2;
+    box(sw, 1.0, sd, MAT.wood, 0, 0.5, -L2 + sd / 2, decor);
+    box(sw, 0.06, 0.06, MAT.woodDark, 0, 1.0, edge, decor);
+    if (rl > 0.5) for (let z = edge + 2; z < L2 - 1.2; z += 1.0) for (const sgn of [-1, 1]) {
+      const x = sgn * (aisle / 2 + rl / 2);
+      box(rl, 0.45, 0.5, MAT.seat, x, 0.225, z, decor); box(rl, 0.45, 0.08, MAT.seat, x, 0.675, z + 0.26, decor); }
+    person(-1.5, -L2 + sd / 2, 0); person(1.2, -L2 + sd / 2 + 0.6, 0.3);
+    for (const g of decor.children.slice(-2)) g.position.y = 1.0;
+    person(0, Math.min(L2 - 0.8, edge + 1), Math.PI);
+  }
+}
+
+function dimLabel(text, p) { const d = document.createElement('div'); d.className = 'dimlbl'; d.textContent = text; const o = new CSS2DObject(d); o.position.copy(p); return o; }
+function dimLine(a, b, text, parent, color = 0xffffff) {
+  parent.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color, depthTest: false })));
+  parent.add(dimLabel(text, a.clone().lerp(b, 0.5)));
+}
+function buildDims() {
+  const V = (x, y, z) => new THREE.Vector3(x, y, z), f = v => (+v.toFixed(2)) + ' m';
+  dimLine(V(-W2, 0.05, L2 - 0.3), V(W2, 0.05, L2 - 0.3), 'width ' + f(RW), dimG);
+  dimLine(V(-W2 + 0.3, 0.05, -L2), V(-W2 + 0.3, 0.05, L2), 'length ' + f(RL), dimG);
+  dimLine(V(-W2 + 0.2, 0, -L2 + 0.2), V(-W2 + 0.2, RH, -L2 + 0.2), 'height ' + f(RH), dimG);
+}
+
+// ───────────────────────── Loudspeaker array ─────────────────────────
+let spkMeshes = [];
+const latticeTex = (() => {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 64; const g = c.getContext('2d');
+  g.strokeStyle = '#fff'; g.lineWidth = 9; g.beginPath(); g.moveTo(0, 5); g.lineTo(128, 5); g.moveTo(0, 59); g.lineTo(128, 59); g.stroke();
+  g.lineWidth = 6; g.beginPath(); g.moveTo(0, 59); g.lineTo(64, 5); g.lineTo(128, 59); g.stroke();
+  const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; return t;
+})();
+function trussBar(len, x, y, z, ry) {
+  if (len <= 0.05) return;
+  const t = latticeTex.clone(); t.needsUpdate = true; t.repeat.set(Math.max(1, Math.round(len / 0.5)), 1);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd4d7db, metalness: 0.7, roughness: 0.35, alphaMap: t, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide });
+  const m = box(len, TRUSS, TRUSS, mat, x, y, z, arr); m.rotation.y = ry; m.userData.truss = true;
+}
+function speakerObject(color) {   // origin = centre of the front baffle, +Z = on-axis
+  const g = new THREE.Group();
+  const body = box(SPK.w, SPK.h, SPK.d, MAT.spk, 0, 0, -SPK.d / 2, g);
+  const wf = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.012, 24), MAT.cone); wf.rotation.x = Math.PI / 2; wf.position.set(0, -0.075, 0.004); g.add(wf);
+  const tw = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.012, 16), MAT.cone); tw.rotation.x = Math.PI / 2; tw.position.set(0, 0.11, 0.004); g.add(tw);
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.087, 0.1, 24), new THREE.MeshBasicMaterial({ color })); rim.position.set(0, -0.075, 0.012); g.add(rim);
+  g.userData.body = body; return g;
+}
+const trussY = h => h + SPK.h / 2 + 0.1 + TRUSS / 2;   // truss centre above a speaker at height h
+const WALL_N = { 'x+': [0, 0, 1], 'x-': [0, 0, -1], 'y+': [1, 0, 0], 'y-': [-1, 0, 0], 'z+': [0, -1, 0], 'z-': [0, 1, 0] };
+
+function buildArray() {
+  const ear = new THREE.Vector3(0, D.lh, 0);
+  // listener: head with nose, floor ring and front arrow
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.1, 10), M(0xf2b84b)); nose.rotation.x = -Math.PI / 2; nose.position.set(0, 0, -0.13);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 20, 14), M(0xf2b84b)); head.position.copy(ear); head.add(nose); arr.add(head); arr.userData.head = head;
+  const spot = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.46, 40), new THREE.MeshBasicMaterial({ color: 0xf2b84b, side: THREE.DoubleSide })); spot.rotation.x = -Math.PI / 2; spot.position.y = 0.012; arr.add(spot);
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.3, 3), new THREE.MeshBasicMaterial({ color: 0xf2b84b })); arrow.rotation.x = -Math.PI / 2; arrow.scale.z = 0.1; arrow.position.set(0, 0.014, -0.7); arr.add(arrow);
+  const sp = new THREE.Mesh(new THREE.SphereGeometry(D.radius, 36, 18, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf2b84b, wireframe: true, transparent: true, opacity: 0.16 }));
+  sp.position.copy(ear); arr.add(sp); arr.userData.sphere = sp;
+  const rays = new THREE.Group(); arr.add(rays); arr.userData.rays = rays;
+  const labels = new THREE.Group(); arr.add(labels); arr.userData.labels = labels;
+
+  // trusses with hangers up to the ceiling
+  for (const q of D.trusses) {
+    const ty = trussY(q.h), w2 = q.w / 2, d2 = q.d / 2;
+    trussBar(q.w + TRUSS, 0, ty, -d2, 0); trussBar(q.w + TRUSS, 0, ty, d2, 0);
+    trussBar(q.d - TRUSS, -w2, ty, 0, Math.PI / 2); trussBar(q.d - TRUSS, w2, ty, 0, Math.PI / 2);
+    if (RH > ty + TRUSS / 2 + 0.02 && w2 < W2 && d2 < L2)
+      for (const [x, z] of [[-w2, -d2], [w2, -d2], [-w2, d2], [w2, d2], [0, -d2], [0, d2], [-w2, 0], [w2, 0]]) rod(arr, x, ty + TRUSS / 2, RH, z);
+  }
+
+  for (const s of D.speakers) {
+    const g = speakerObject(s.color), pos = P(s.x, s.y, s.z);
+    if (s.mount === 'wall') {          // stand off the surface so the cabinet is inside the room
+      const n = new THREE.Vector3(...WALL_N[s.surface]);
+      if (s.surface === 'z-') pos.y = SPK.h / 2;
+      else if (s.surface === 'z+') { pos.y = RH - SPK.h / 2 - 0.15; rod(arr, pos.x, pos.y + SPK.h / 2, RH, pos.z, 0.015); }
+      else { const wp = pos.clone(); pos.addScaledVector(n, SPK.d + 0.12);
+        const br = box(0.06, 0.06, SPK.d + 0.12, MAT.metal, 0, 0, 0, arr); br.position.copy(wp).addScaledVector(n, (SPK.d + 0.12) / 2); br.lookAt(pos);
+        const pl = box(0.16, 0.22, 0.02, MAT.metal, 0, 0, 0, arr); pl.position.copy(wp).addScaledVector(n, 0.01); pl.lookAt(pos); }
+    }
+    g.position.copy(pos); arr.add(g);
+    if (Math.hypot(pos.x, pos.z) < 1e-6) { g.up.set(0, 0, -1); g.lookAt(0, 0, 0); g.up.set(0, 1, 0); }   // overhead: fire straight down
+    else g.lookAt(ear);
+    const top = pos.y + SPK.h / 2;
+    if (s.mount === 'stand') {
+      rod(arr, pos.x, 0, pos.y - SPK.h / 2, pos.z, 0.02);
+      for (let k = 0; k < 3; k++) { const a = k * 2.094; const leg = box(0.5, 0.025, 0.035, MAT.metal, pos.x + 0.22 * Math.cos(a), 0.02, pos.z + 0.22 * Math.sin(a), arr); leg.rotation.y = -a; }
+    } else if (s.mount === 'truss') rod(arr, pos.x, top - 0.05, trussY(s.z) - TRUSS / 2, pos.z, 0.02);
+    else if (s.mount === 'cable') rod(arr, pos.x, top - 0.05, trussY(s.truss_z) - TRUSS / 2, pos.z, 0.005);
+    else if (s.mount === 'ceiling' && RH > top) rod(arr, pos.x, top - 0.05, RH, pos.z, 0.015);
+
+    const d = document.createElement('div'); d.className = 'lbl'; d.style.background = s.color; d.textContent = s.ch;
+    const l = new CSS2DObject(d); l.position.copy(pos); labels.add(l);
+    rays.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos, ear]), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.55 })));
+    g.userData.body.userData.spk = s; spkMeshes.push(g.userData.body);
+  }
+}
+
+function applyShow() {
+  decor.visible = S.show.decor; dimG.visible = S.show.dims;
+  arr.userData.sphere.visible = S.show.sphere; arr.userData.rays.visible = S.show.rays; arr.userData.labels.visible = S.show.labels;
+  // CSS2D labels ignore a hidden parent group, so hide their elements too
+  dimG.traverse(o => { if (o.isCSS2DObject) o.visible = S.show.dims; });
+  arr.userData.labels.traverse(o => { if (o.isCSS2DObject) o.visible = S.show.labels; });
+  for (const k in TOGGLES) $('t_' + k).classList.toggle('on', S.show[k]);
+}
+for (const k in TOGGLES) {
+  const b = document.createElement('button'); b.id = 't_' + k; b.textContent = TOGGLES[k][0];
+  b.onclick = () => { S.show[k] = !S.show[k]; applyShow(); save(); };
+  $('toggles').appendChild(b);
+}
+
+// ───────────────────────── Navigation ─────────────────────────
+let walking = false, yaw = 0, pitch = 0; const keys = new Set();
+const HINT = { orbit: 'Drag to orbit · right-drag to pan · scroll to zoom · hover a speaker for details',
+  walk: 'Walk: click the view, then W A S D / arrow keys · drag to look · double-click the floor to jump there · Esc to leave', measure: 'Measure: click two points' };
+const insideRoom = (x, z) => Math.abs(x) < W2 - 0.2 && Math.abs(z) < L2 - 0.2;
+function setWalk(on, pos, lookAt) {
+  walking = on; controls.enabled = !on; $('walk').classList.toggle('on', on); camera.fov = on ? 72 : 50; camera.updateProjectionMatrix();
+  if (on) { camera.position.copy(pos || new THREE.Vector3(0, 1.65, L2 * 0.6)); const t = lookAt || new THREE.Vector3(0, 1.6, -L2);
+    const d = t.clone().sub(camera.position); yaw = Math.atan2(-d.x, -d.z); pitch = Math.atan2(d.y, Math.hypot(d.x, d.z)); }
+  $('hint').textContent = on ? HINT.walk : measuring ? HINT.measure : HINT.orbit;
+}
+function setView(v) {
+  if (v === 'listener') return setWalk(true, new THREE.Vector3(0, D.lh, 0), new THREE.Vector3(0, D.lh + 0.3, -3));
+  setWalk(false);
+  // distance that fits the room for the 50° camera
+  const R = Math.max(RW, RL, RH * 1.4) + 2.5, c = new THREE.Vector3(0, RH * 0.4, 0);
+  const pos = { '3d': [-R * 0.62, RH * 0.5 + R * 0.42, R * 0.82], top: [0, R * 1.15 + RH, 0.01],
+    front: [0, RH * 0.5, L2 + R * 0.8], side: [-(W2 + R * 0.8), RH * 0.5, 0] }[v];
+  camera.position.set(...pos); controls.target.copy(v === 'top' ? new THREE.Vector3(0, 0, 0) : c); controls.update(); save();
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+$('walk').onclick = () => walking ? setView('3d') : setWalk(true);
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (walking) setView('3d'); return; }
+  if (walking && e.key.startsWith('Arrow')) e.preventDefault(); keys.add(e.key.toLowerCase()); });
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; });
+addEventListener('pointerup', () => { drag && (drag.done = true); });
+addEventListener('pointermove', e => {
+  if (drag && !drag.done) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
+    if (walking) { yaw -= dx * 0.004; pitch = Math.max(-1.45, Math.min(1.45, pitch - dy * 0.004)); } }
+});
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+function pick(e, objs) { const r = renderer.domElement.getBoundingClientRect(); mouse.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(mouse, camera); return ray.intersectObjects(objs, true).filter(h => h.object.isMesh && !h.object.userData.truss)[0]; }
+renderer.domElement.addEventListener('dblclick', e => { if (!walking) return; const h = pick(e, [room]);
+  if (h && h.point.y < 0.1 && insideRoom(h.point.x, h.point.z)) camera.position.set(h.point.x, camera.position.y, h.point.z); });
+renderer.domElement.addEventListener('pointermove', e => {
+  const tip = $('tip'); if (drag && !drag.done) { tip.style.display = 'none'; return; }
+  const h = pick(e, spkMeshes), s = h && h.object.userData.spk;
+  if (!s) { tip.style.display = 'none'; return; }
+  const dz = s.z - D.lh, hd = Math.hypot(s.x, s.y), deg = 180 / Math.PI;
+  tip.textContent = `Ch ${s.ch} · ring ${s.ring}\naz ${(Math.atan2(s.y, s.x) * deg).toFixed(1)}°  el ${(Math.atan2(dz, hd) * deg).toFixed(1)}°\n` +
+    `distance ${Math.hypot(hd, dz).toFixed(2)} m · height ${s.z.toFixed(2)} m\n${s.note}`;
+  const r = view.getBoundingClientRect();
+  tip.style.display = 'block'; tip.style.left = Math.min(e.clientX - r.left + 14, r.width - 230) + 'px'; tip.style.top = (e.clientY - r.top + 14) + 'px';
+});
+let measuring = false, mPts = []; const measG = new THREE.Group(); scene.add(measG);
+const clearMeasure = () => { mPts = []; measG.traverse(o => o.isCSS2DObject && o.element.remove()); measG.clear(); };
+$('measure').onclick = () => { measuring = !measuring; $('measure').classList.toggle('on', measuring); clearMeasure(); $('hint').textContent = walking ? HINT.walk : measuring ? HINT.measure : HINT.orbit; };
+renderer.domElement.addEventListener('click', e => {
+  if (!measuring || (drag && drag.moved > 5)) return;
+  const h = pick(e, [room, arr, ceilG.visible ? ceilG : new THREE.Group(), decor.visible ? decor : new THREE.Group()]); if (!h) return;
+  if (mPts.length === 2) clearMeasure();
+  mPts.push(h.point.clone()); const dot = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff4fd8, depthTest: false })); dot.position.copy(h.point); measG.add(dot);
+  if (mPts.length === 2) dimLine(mPts[0], mPts[1], mPts[0].distanceTo(mPts[1]).toFixed(2) + ' m', measG, 0xff4fd8);
+});
+$('png').onclick = () => { renderer.render(scene, camera); const a = document.createElement('a'); a.href = renderer.domElement.toDataURL('image/png'); a.download = 'dome_room_3d.png'; a.click(); };
+
+function resize() { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; renderer.setSize(w, h); labelRenderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize);
+const clock = new THREE.Clock(), tmpV = new THREE.Vector3();
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (walking) {
+    const f = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0), st = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
+    if (f || st) { const sp = 2.2 * dt, nx = camera.position.x + (-Math.sin(yaw) * f + Math.cos(yaw) * st) * sp, nz = camera.position.z + (-Math.cos(yaw) * f - Math.sin(yaw) * st) * sp;
+      if (insideRoom(nx, nz)) { camera.position.x = nx; camera.position.z = nz; } }
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  } else controls.update();
+  arr.userData.head.visible = camera.position.distanceTo(arr.userData.head.getWorldPosition(tmpV)) > 0.5;
+  ceilG.visible = S.show.ceiling && camera.position.y < RH - 0.05;
+  renderer.render(scene, camera); labelRenderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+buildRoom(); buildDecor(); buildDims(); buildArray(); applyShow(); resize();
+// Streamlit reloads this frame whenever the layout changes: keep the camera if the room is the same.
+if (saved && saved.cam && saved.room && saved.room.join() === [RW, RL, RH].join()) {
+  setWalk(false); camera.position.fromArray(saved.cam.p); controls.target.fromArray(saved.cam.t); controls.update();
+} else setView('3d');
+tick();
+window.__dome3d = { D, S, scene, camera, controls, setView, spkMeshes };
+</script>
+</body>
+</html>
