@@ -73,8 +73,9 @@ if _url_cfg is not None:
         _preset = str(_url_cfg.get("room_preset", "Custom"))
         st.session_state["w_room_preset"] = _preset if _preset in room3d.PRESETS else "Custom"
         st.session_state["w_view3d"] = bool(_url_cfg.get("v3d", 0))
-        st.session_state["w_view3d_mode"] = (
-            "Wall mount planner" if _url_cfg.get("v3d_mode") == "wall" else "Truss planner")
+        st.session_state["w_view3d_mode"] = {
+            "wall": "Wall mount planner", "ideal": "Ideal positions (ceiling cables)",
+        }.get(_url_cfg.get("v3d_mode"), "Truss planner")
 
 # --- Parameter controls at the top ---
 st.title("🌐 Ambisonic Dome Loudspeaker Layout Generator")
@@ -1435,8 +1436,12 @@ with _v3c1:
                                 help="Sets room width, length and height and the furnishing of the 3D view. "
                                      "Custom keeps your own dimensions in a plain room.")
 with _v3c2:
-    _view3d_mode = st.selectbox("Speaker mounting", ["Truss planner", "Wall mount planner"],
-                                key="w_view3d_mode")
+    _view3d_mode = st.selectbox(
+        "Speaker mounting",
+        ["Truss planner", "Wall mount planner", "Ideal positions (ceiling cables)"],
+        key="w_view3d_mode",
+        help="Truss and wall mount show the results of the two planners. Ideal positions puts "
+             "every speaker exactly on the dome, hung on a cable from the ceiling.")
 with _v3c3:
     st.markdown("&nbsp;")
     _show_view3d = st.toggle("Show 3D room view", key="w_view3d")
@@ -1461,19 +1466,30 @@ if _show_view3d:
              "speakers": [(int(_c), _p[0], _p[1], _p[2])
                           for _p, _c in zip(ring_proj_pts[_i], ring_channels_list[_i])]}
             for _i in range(len(theta_vals)) if truss_ring_visible[_i]])
-    else:
+    elif _view3d_mode == "Wall mount planner":
         _v3_truss = []
         _v3_spk = room3d.wall_scene(
             [d for d in wall_data if wall_ring_visible[d["ring_index"]]], ring_colors)
+    else:
+        _v3_truss = []
+        _v3_spk = room3d.ideal_scene([
+            {"ring": _i + 1, "color": ring_colors[_i % len(ring_colors)],
+             "speakers": [(int(_c), _p[0], _p[1], _p[2] + listener_height)
+                          for _p, _c in zip(ring_orig_pts[_i], ring_channels_list[_i])]}
+            for _i in range(len(theta_vals))], room_height)
     st.components.v1.html(
         room3d.render(room_width, room_length, room_height, _room_preset,
                       listener_height, dome_radius, _v3_spk, _v3_truss),
         height=620)
     st.caption(
-        ("Speakers up to 2.2 m stand on floor stands, higher ones hang from their truss "
-         "(drawn just above the speakers); rings set to *Hang on cables* show the cables. "
-         if _view3d_mode == "Truss planner" else
-         "Speakers sit on brackets at their wall mount positions, standing off the surface. ")
+        {"Truss planner":
+             "Speakers up to 2.2 m stand on floor stands, higher ones hang from their truss "
+             "(drawn just above the speakers); rings set to *Hang on cables* show the cables. ",
+         "Wall mount planner":
+             "Speakers sit on brackets at their wall mount positions, standing off the surface. ",
+         }.get(_view3d_mode,
+               "Every speaker sits at its ideal position on the dome, on a cable from the ceiling; "
+               "hover a speaker for its cable length. ")
         + "Loudspeakers are generic 22 × 39 × 37 cm cabinets. Needs internet access to load three.js.")
 
 
@@ -1683,7 +1699,8 @@ if st.button("🔗 Generate Share Link"):
         "room":        [float(room_width), float(room_length), float(room_height)],
         "room_preset": _room_preset,
         "v3d":         int(_show_view3d),
-        "v3d_mode":    "wall" if _view3d_mode == "Wall mount planner" else "truss",
+        "v3d_mode":    {"Wall mount planner": "wall",
+                        "Ideal positions (ceiling cables)": "ideal"}.get(_view3d_mode, "truss"),
     }
     st.query_params["cfg"] = share_link.encode_cfg(_cfg)
     st.success("URL updated — copy it from your browser's address bar or from the box below.")

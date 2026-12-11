@@ -267,6 +267,7 @@ function buildArray() {
     } else if (s.mount === 'truss') rod(arr, pos.x, top - 0.05, trussY(s.z) - TRUSS / 2, pos.z, 0.02);
     else if (s.mount === 'cable') rod(arr, pos.x, top - 0.05, trussY(s.truss_z) - TRUSS / 2, pos.z, 0.005);
     else if (s.mount === 'ceiling' && RH > top) rod(arr, pos.x, top - 0.05, RH, pos.z, 0.015);
+    else if (s.mount === 'ceiling_cable' && RH > top) rod(arr, pos.x, top - 0.05, RH, pos.z, 0.005);
 
     const d = document.createElement('div'); d.className = 'lbl'; d.style.background = s.color; d.textContent = s.ch;
     const l = new CSS2DObject(d); l.position.copy(pos); labels.add(l);

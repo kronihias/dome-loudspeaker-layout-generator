@@ -59,6 +59,22 @@ def truss_scene(rings):
     return speakers, trusses
 
 
+def ideal_scene(rings, room_h):
+    """Speakers at their ideal dome positions, hung on cables from the ceiling.
+
+    rings: [{"ring": 1-based index, "color", "speakers": [(channel, x, y, z)]}]
+    """
+    speakers = []
+    for q in rings:
+        for ch, x, y, z in q["speakers"]:
+            cable = room_h - z
+            note = (f"ideal position, on a {cable:.2f} m cable from the ceiling" if cable > 0
+                    else f"ideal position, {-cable:.2f} m above the ceiling")
+            speakers.append({"ch": ch, "ring": q["ring"], "color": q["color"],
+                             "x": x, "y": y, "z": z, "mount": "ceiling_cable", "note": note})
+    return speakers
+
+
 def wall_scene(wall_data, ring_colors):
     """Speakers of the wall mount planner (its ``wall_data`` rows)."""
     return [{"ch": d["channel"], "ring": d["ring_index"] + 1,
