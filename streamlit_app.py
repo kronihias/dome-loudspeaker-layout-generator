@@ -44,14 +44,18 @@ if _url_cfg is not None:
         _rbh = st.session_state["w_rbh"]
         _rad = st.session_state["w_dome_radius"]
         _ck = f"N{_n}_R{_nr}_VoG{int(_vog)}_RBH{int(_rbh)}_r{_rad}"
+        _sk = f"R{_nr}_VoG{int(_vog)}_RBH{int(_rbh)}"
+        st.session_state.pop(f"_truss_overrides_{_sk}", None)
 
         for _i, _ring in enumerate(_url_cfg.get("rings_data", [])):
             st.session_state[f"elev_{_i}_{_ck}"]      = float(_ring.get("elev", 0))
             st.session_state[f"count_{_i}_{_ck}"]     = int(_ring.get("count", 1))
             st.session_state[f"az_offset_{_i}_{_ck}"] = float(_ring.get("az", 0))
-            st.session_state[f"tw_{_i}_{_ck}"]        = float(_ring.get("tw", 0))
-            st.session_state[f"td_{_i}_{_ck}"]        = float(_ring.get("td", 0))
-            st.session_state[f"th_{_i}_{_ck}"]        = float(_ring.get("th", 0))
+            # Truss dimensions go in as manual overrides (see the truss planner).
+            st.session_state.setdefault(f"_truss_overrides_{_sk}", {})[_i] = {
+                _k: float(_ring[_k]) for _k in ("tw", "td", "th") if _k in _ring}
+            # Cable suspension; absent in links created before the option existed.
+            st.session_state[f"tcab_{_i}_{_sk}"] = bool(_ring.get("cab", 0))
 
         # Store per-speaker offsets; applied to the editor on first render.
         st.session_state["_pending_spk_offsets"] = {
@@ -548,9 +552,16 @@ with st.expander("🏗️ Truss Planner",
     truss_depths = []
     truss_heights = []
     truss_ring_visible = []
+    truss_cables = []   # per ring: speakers hang on cables below the truss
+    st.caption(
+        "**Hang on cables**: the truss stays at its height (e.g. near the ceiling) and each "
+        "speaker is suspended below it at the height that gives its ideal elevation.")
     # Manually edited truss dimensions per ring index: {i: {"tw"|"td"|"th": value}}.
     # Truss widgets are re-created whenever their defaults change (speaker count,
-    # radius, ring elevation), so manual edits are carried over from here.
+    # radius, ring elevation); a new widget is seeded with the manual edit from
+    # here. The widget's own arguments must stay fixed while it is being edited
+    # (Streamlit derives its identity from them), so the edit is seeded through
+    # session state rather than passed as value=.
     _truss_overrides = st.session_state.setdefault(f"_truss_overrides_{ring_struct_key}", {})
 
     for _row_start in range(0, len(theta_vals), 5):
@@ -569,12 +580,20 @@ with st.expander("🏗️ Truss Planner",
                     _ovr = _truss_overrides.setdefault(i, {})
                     _tw_max = float(r * 20)
                     _th_max = float(r * 4 + listener_height)
+                    _tkeys = {
+                        "tw": f"tw_{i}_{cfg_key}_{default_w}",
+                        "td": f"td_{i}_{cfg_key}_{default_w}",
+                        "th": f"th_{i}_{cfg_key}_{listener_height}_{default_h}",
+                    }
+                    for _fk, _fmax in (("tw", _tw_max), ("td", _tw_max), ("th", _th_max)):
+                        if _fk in _ovr and _tkeys[_fk] not in st.session_state:
+                            st.session_state[_tkeys[_fk]] = min(_ovr[_fk], _fmax)
                     tw = st.number_input("Width (m)", min_value=0.0, max_value=_tw_max,
-                        value=min(_ovr.get("tw", default_w), _tw_max), step=float(r * 0.1), key=f"tw_{i}_{cfg_key}")
+                        value=default_w, step=float(r * 0.1), key=_tkeys["tw"])
                     td = st.number_input("Depth (m)", min_value=0.0, max_value=_tw_max,
-                        value=min(_ovr.get("td", default_w), _tw_max), step=float(r * 0.1), key=f"td_{i}_{cfg_key}")
+                        value=default_w, step=float(r * 0.1), key=_tkeys["td"])
                     th = st.number_input("Height (m, above floor)", min_value=0.0, max_value=_th_max,
-                        value=min(_ovr.get("th", default_h), _th_max), step=float(r * 0.05), key=f"th_{i}_{cfg_key}")
+                        value=default_h, step=float(r * 0.05), key=_tkeys["th"])
                     for _fk, _fv, _fd in (("tw", tw, default_w), ("td", td, default_w), ("th", th, default_h)):
                         if abs(_fv - _fd) > 1e-6:
                             _ovr[_fk] = float(_fv)
@@ -583,6 +602,11 @@ with st.expander("🏗️ Truss Planner",
                     truss_widths.append(tw)
                     truss_depths.append(td)
                     truss_heights.append(th)
+                    truss_cables.append(st.checkbox(
+                        "Hang on cables", value=False, key=f"tcab_{i}_{ring_struct_key}",
+                        help="Suspend this ring's speakers below the truss so they sit at "
+                             "their ideal elevation. The truss must be at or above that height."
+                    ))
                     truss_ring_visible.append(st.checkbox(
                         "Show", value=True, key=f"truss_show_{i}_{ring_struct_key}"
                     ))
@@ -599,6 +623,8 @@ with st.expander("🏗️ Truss Planner",
     orig_azimuths_for_table = []
     orig_channels_for_table = []
     ring_idx_for_table = []
+    cable_lengths_all = []   # truss height − speaker height (0 when mounted on the truss)
+    cable_too_low = []       # channels whose ideal height lies above the truss
 
     for i, (theta, M, az_offset, tw, td, th) in enumerate(
             zip(theta_vals, ring_point_counts, azimuth_offsets, truss_widths, truss_depths, truss_heights)):
@@ -644,12 +670,28 @@ with st.expander("🏗️ Truss Planner",
             # th is floor-relative; height above listener = th - listener_height
             _th_rel = th - listener_height
             if half_w < eps and half_d < eps:
+                t = 0.0
                 px, py, pz = 0.0, 0.0, float(th)
                 proj_elev = 90.0
             else:
                 t = min(half_d / max(abs(cp), eps), half_w / max(abs(sp), eps))
                 px, py, pz = float(t * cp), float(t * sp), float(th)
                 proj_elev = float(np.degrees(np.arctan2(_th_rel, t)))
+
+            if truss_cables[i]:
+                # Height at which the speaker, hanging straight below its truss
+                # point, is seen under its ideal elevation. Directly overhead any
+                # height gives 90°, so use the dome height there.
+                if t < eps:
+                    _z_ideal = listener_height + float(r * np.cos(_theta_ov))
+                else:
+                    _z_ideal = listener_height + t * float(np.tan(np.pi / 2 - _theta_ov))
+                if _z_ideal > th + 1e-6:
+                    cable_too_low.append(_ch_j)
+                pz = float(min(th, max(0.0, _z_ideal)))
+                if t >= eps:
+                    proj_elev = float(np.degrees(np.arctan2(pz - listener_height, t)))
+            cable_lengths_all.append(round(float(th) - pz, 3))
 
             proj_ring.append((px, py, pz))
             projected_elevations_all.append(proj_elev)
@@ -726,6 +768,18 @@ with st.expander("🏗️ Truss Planner",
             showlegend=False, hoverinfo='skip'
         ))
 
+        if truss_cables[i]:
+            cab_x, cab_y, cab_z = [], [], []
+            for proj in proj_ring:
+                cab_x += [proj[0] - _t_ox, proj[0] - _t_ox, None]
+                cab_y += [proj[1] - _t_oy, proj[1] - _t_oy, None]
+                cab_z += [th, proj[2], None]
+            fig_truss.add_trace(go.Scatter3d(
+                x=cab_x, y=cab_y, z=cab_z, mode='lines',
+                line=dict(color=color, width=2),
+                showlegend=False, hoverinfo='skip'
+            ))
+
         fig_truss.add_trace(go.Scatter3d(
             x=[p[0] - _t_ox for p in proj_ring], y=[p[1] - _t_oy for p in proj_ring],
             z=[p[2] for p in proj_ring],
@@ -754,10 +808,13 @@ with st.expander("🏗️ Truss Planner",
 
     import pandas as pd
     elev_rows = []
-    for ch, az, orig_el, proj_el, px, py, pz, _ri in zip(
+    _any_cables = any(c and v and n > 0 for c, v, n in
+                      zip(truss_cables, truss_ring_visible, ring_point_counts))
+    for ch, az, orig_el, proj_el, px, py, pz, _ri, _cab in zip(
             orig_channels_for_table, orig_azimuths_for_table,
             orig_elevations_for_table, projected_elevations_all,
-            projected_x_all, projected_y_all, projected_z_all, ring_idx_for_table):
+            projected_x_all, projected_y_all, projected_z_all, ring_idx_for_table,
+            cable_lengths_all):
         if not truss_ring_visible[_ri]:
             continue
         delta = round(proj_el - orig_el, 2)
@@ -770,6 +827,9 @@ with st.expander("🏗️ Truss Planner",
             "y (m)": round(py - _t_oy, 3),
             "z (m)": pz,
         })
+        if _any_cables:
+            elev_rows[-1]["Truss z (m)"] = round(float(truss_heights[_ri]), 3)
+            elev_rows[-1]["Cable (m)"] = _cab
     elev_df = pd.DataFrame(elev_rows)
 
     def highlight_large_delta(row):
@@ -847,6 +907,18 @@ with st.expander("🏗️ Truss Planner",
                     out.append(vert + side)
                 return out
 
+            def _add_cables_2d(horiz_vals):
+                """Vertical cable lines from the truss down to each suspended speaker."""
+                if not truss_cables[_ri2]:
+                    return
+                _cx, _cy = [], []
+                for _h, _z in zip(horiz_vals, _pz2):
+                    _cx += [_h, _h, None]
+                    _cy += [th2, _z, None]
+                fig_truss_2d.add_trace(go.Scatter(
+                    x=_cx, y=_cy, mode='lines', line=dict(color=_c2, width=1),
+                    showlegend=False, hoverinfo='skip'))
+
             if _t2d_view == "Front":
                 # Y axis inverted: positive Y appears on LEFT of screen
                 _tpos = _altpos(_py2, invert=True)
@@ -854,6 +926,7 @@ with st.expander("🏗️ Truss Planner",
                     x=[-W22 - _t_oy, W22 - _t_oy], y=[th2, th2],
                     mode='lines', line=dict(color=_c2, width=3),
                     name=f"Ring {_ri2+1}"))
+                _add_cables_2d(_py2)
                 fig_truss_2d.add_trace(go.Scatter(
                     x=_py2, y=_pz2, mode='markers+text',
                     text=_ct2, textposition=_tpos, textfont=_tfont,
@@ -865,6 +938,7 @@ with st.expander("🏗️ Truss Planner",
                     x=[-D22 - _t_ox, D22 - _t_ox], y=[th2, th2],
                     mode='lines', line=dict(color=_c2, width=3),
                     name=f"Ring {_ri2+1}"))
+                _add_cables_2d(_px2)
                 fig_truss_2d.add_trace(go.Scatter(
                     x=_px2, y=_pz2, mode='markers+text',
                     text=_ct2, textposition=_tpos, textfont=_tfont,
@@ -922,6 +996,12 @@ with st.expander("🏗️ Truss Planner",
             else:
                 _t_lines.append((_tl, [(-D3 - _t_ox, th3), (D3 - _t_ox, th3)], False))
             for (px3, py3, pz3), c3 in zip(proj3, ch3):
+                if truss_cables[_ri3] and _t2d_view != "Top" and th3 - pz3 > 1e-6:
+                    _cl = f"Cables ring {_ri3+1}"
+                    _t_colors[_cl] = _t_colors[_tl]
+                    _t_lines.append((_cl, [
+                        cad_export.project(_t2d_view, px3 - _t_ox, py3 - _t_oy, th3),
+                        cad_export.project(_t2d_view, px3 - _t_ox, py3 - _t_oy, pz3)], False))
                 _t_spks.append((_sl, cad_export.project(_t2d_view, px3 - _t_ox, py3 - _t_oy, pz3), c3))
         _t_dxf = cad_export.build_dxf(
             _t_lines, _t_spks,
@@ -937,6 +1017,11 @@ with st.expander("🏗️ Truss Planner",
             "⬇️ CSV (positions)", elev_df.to_csv(index=False).encode("utf-8"),
             file_name="truss_positions.csv", mime="text/csv",
             use_container_width=True, key="truss_csv")
+    if cable_too_low:
+        st.warning(
+            "Truss too low for the ideal elevation of channel(s) "
+            + ", ".join(str(c) for c in sorted(cable_too_low))
+            + " — these speakers are placed directly on the truss. Raise the truss or reduce its width/depth.")
     st.markdown("**Elevation Changes (Sphere → Truss)**")
     st.dataframe(
         elev_df.style.apply(highlight_large_delta, axis=1),
@@ -1490,6 +1575,7 @@ if st.button("🔗 Generate Share Link"):
             "tw":    float(truss_widths[_i]),
             "td":    float(truss_depths[_i]),
             "th":    float(truss_heights[_i]),
+            "cab":   int(truss_cables[_i]),
         })
     _spk_offsets = [
         {"ch": ch, "daz": round(daz, 4), "del": round(del_, 4)}
