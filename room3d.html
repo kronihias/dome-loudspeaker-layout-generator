@@ -35,7 +35,7 @@
   <div id="bar">
     <button data-view="3d">3D</button><button data-view="top">Top</button><button data-view="front">Front</button>
     <button data-view="side">Side</button><button data-view="listener">Listener</button>
-    <button id="walk">Walk</button><button id="measure">Measure</button><button id="png">PNG</button>
+    <button id="walk">Walk</button><button id="measure">Measure</button><button id="png">PNG</button><button id="full" title="Fill the screen (F)">Full screen</button>
     <span class="sep"></span><span id="toggles" style="display:contents"></span>
   </div>
   <div id="hint"></div>
@@ -349,6 +349,31 @@ renderer.domElement.addEventListener('click', e => {
   if (mPts.length === 2) dimLine(mPts[0], mPts[1], mPts[0].distanceTo(mPts[1]).toFixed(2) + ' m', measG, 0xff4fd8);
 });
 $('png').onclick = () => { renderer.render(scene, camera); const a = document.createElement('a'); a.href = renderer.domElement.toDataURL('image/png'); a.download = 'dome_room_3d.png'; a.click(); };
+
+// Full screen: the Fullscreen API when the host frame allows it, else stretch the frame over the page.
+const fsEl = document.documentElement, frame = (() => { try { return window.frameElement; } catch (e) { return null; } })();
+let expanded = false, frameCss = '';
+const isFull = () => !!document.fullscreenElement || expanded;
+function syncFull() { $('full').classList.toggle('on', isFull()); $('full').textContent = isFull() ? 'Exit full screen' : 'Full screen'; resize(); }
+function setExpanded(on) {
+  if (!frame || on === expanded) return; expanded = on;
+  if (on) { frameCss = frame.style.cssText; frame.style.cssText += ';position:fixed;inset:0;width:100vw;height:100vh;z-index:1000000;border:0;'; }
+  else frame.style.cssText = frameCss;
+  syncFull();
+}
+function toggleFull() {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (expanded) return setExpanded(false);
+  const req = fsEl.requestFullscreen || fsEl.webkitRequestFullscreen;
+  if (!req || document.fullscreenEnabled === false) return setExpanded(true);
+  Promise.resolve(req.call(fsEl)).catch(() => setExpanded(true));
+  // some embedded browsers never answer the request: fall back to stretching the frame
+  setTimeout(() => { if (!document.fullscreenElement) setExpanded(true); }, 600);
+}
+$('full').onclick = toggleFull;
+addEventListener('fullscreenchange', () => { if (document.fullscreenElement && expanded) setExpanded(false); syncFull(); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && expanded && !walking) setExpanded(false);
+  else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFull(); });
 
 function resize() { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; renderer.setSize(w, h); labelRenderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
 addEventListener('resize', resize);
